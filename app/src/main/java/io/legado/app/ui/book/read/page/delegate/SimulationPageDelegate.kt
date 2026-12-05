@@ -2,6 +2,7 @@ package io.legado.app.ui.book.read.page.delegate
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
@@ -15,6 +16,7 @@ import android.view.MotionEvent
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.entities.PageDirection
+import io.legado.app.utils.dpToPx
 import io.legado.app.utils.screenshot
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -25,6 +27,8 @@ import kotlin.math.sin
 
 @Suppress("DEPRECATION")
 class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readView) {
+    override val allowDirectionSwitchWhileDragging = false
+
     //不让x,y为0,否则在点计算时会有问题
     private var mTouchX = 0.1f
     private var mTouchY = 0.1f
@@ -64,6 +68,7 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
     private var mMiddleY = 0f
     private var mDegrees = 0f
     private var mTouchToCornerDis = 0f
+    private val mPageEdgeShadowWidth = 16.dpToPx().toFloat()
     private var mColorMatrixFilter = ColorMatrixColorFilter(
         ColorMatrix(
             floatArrayOf(
@@ -74,7 +79,9 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
             )
         )
     )
+    private var mBackFilterBackgroundColor = Int.MIN_VALUE
     private val mMatrix: Matrix = Matrix()
+    private val mBackBitmapMatrix: Matrix = Matrix()
     private val mMatrixArray = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f)
 
     // 是否属于右上左下
@@ -98,11 +105,16 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
     private var mFrontShadowDrawableVLR: GradientDrawable
     private var mFrontShadowDrawableVRL: GradientDrawable
 
-    private val mPaint: Paint = Paint().apply { style = Paint.Style.FILL }
+    private val mPaint: Paint = Paint().apply {
+        style = Paint.Style.FILL
+        isFilterBitmap = true
+    }
 
     private var curBitmap: Bitmap? = null
     private var prevBitmap: Bitmap? = null
     private var nextBitmap: Bitmap? = null
+    private var curBackBitmap: Bitmap? = null
+    private var prevBackBitmap: Bitmap? = null
     private var canvas: Canvas = Canvas()
 
     init {
@@ -146,15 +158,34 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
             PageDirection.PREV -> {
                 prevBitmap = prevPage.screenshot(prevBitmap, canvas)
                 curBitmap = curPage.screenshot(curBitmap, canvas)
+                prevBackBitmap = createBlurredBackBitmap(prevBitmap, prevBackBitmap)
+                curBackBitmap = createBlurredBackBitmap(curBitmap, curBackBitmap)
             }
 
             PageDirection.NEXT -> {
                 nextBitmap = nextPage.screenshot(nextBitmap, canvas)
                 curBitmap = curPage.screenshot(curBitmap, canvas)
+                curBackBitmap = createBlurredBackBitmap(curBitmap, curBackBitmap)
             }
 
             else -> Unit
         }
+    }
+
+    private fun createBlurredBackBitmap(source: Bitmap?, previous: Bitmap?): Bitmap? {
+        previous?.recycle()
+        if (source == null || source.isRecycled) return null
+        val width = (source.width / 5).coerceAtLeast(1)
+        val height = (source.height / 5).coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, width, height, true)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        curBackBitmap?.recycle()
+        prevBackBitmap?.recycle()
+        curBackBitmap = null
+        prevBackBitmap = null
     }
 
     override fun setViewSize(width: Int, height: Int) {
@@ -170,16 +201,12 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if ((startY > viewHeight / 3 && startY < viewHeight * 2 / 3)
-                    || mDirection == PageDirection.PREV
-                ) {
+                if (mDirection == PageDirection.PREV) {
+                    //上一页固定从底边翻起，避免手势中途切换翻页角
                     readView.touchY = viewHeight.toFloat()
-                }
-
-                if (startY > viewHeight / 3 && startY < viewHeight / 2
-                    && mDirection == PageDirection.NEXT
-                ) {
-                    readView.touchY = 1f
+                } else if (startY > viewHeight / 3 && startY < viewHeight * 2 / 3) {
+                    //侧边中间区域跟随已选定的上/下翻页角，避免两段判断互相覆盖
+                    readView.touchY = if (mCornerY > 0) viewHeight.toFloat() else 1f
                 }
             }
         }
@@ -196,13 +223,29 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
                     calcCornerXY(viewWidth - startX, viewHeight.toFloat())
                 }
 
-            PageDirection.NEXT ->
-                if (viewWidth / 2 > startX) {
-                    calcCornerXY(viewWidth - startX, startY)
-                }
+            //保留按下时选定的上/下翻页角，只统一翻页边为右侧。
+            PageDirection.NEXT -> calcCornerXY(viewWidth.toFloat(), mCornerY.toFloat())
 
             else -> Unit
         }
+    }
+
+    override fun nextPageByAnim(animationSpeed: Int) {
+        abortAnim()
+        if (!hasNext()) return
+        setDirection(PageDirection.NEXT)
+        val fromTopCorner = startY < viewHeight / 3
+        calcCornerXY(
+            viewWidth.toFloat(),
+            if (fromTopCorner) 0f else viewHeight.toFloat()
+        )
+        readView.setStartPoint(
+            viewWidth * 0.9f,
+            if (fromTopCorner) 1f else viewHeight * 0.9f,
+            false
+        )
+        isCancel = false
+        onAnimStart(animationSpeed)
     }
 
     override fun onAnimStart(animationSpeed: Int) {
@@ -252,7 +295,7 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
                 drawCurrentPageArea(canvas, curBitmap)
                 drawNextPageAreaAndShadow(canvas, nextBitmap)
                 drawCurrentPageShadow(canvas)
-                drawCurrentBackArea(canvas, curBitmap)
+                drawCurrentBackArea(canvas, curBackBitmap)
             }
 
             PageDirection.PREV -> {
@@ -260,7 +303,7 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
                 drawCurrentPageArea(canvas, prevBitmap)
                 drawNextPageAreaAndShadow(canvas, curBitmap)
                 drawCurrentPageShadow(canvas)
-                drawCurrentBackArea(canvas, prevBitmap)
+                drawCurrentBackArea(canvas, prevBackBitmap)
             }
 
             else -> return
@@ -307,6 +350,7 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
             canvas.clipPath(mPath1, Region.Op.INTERSECT)
         }
 
+        updateBackPageColorFilter()
         mPaint.colorFilter = mColorMatrixFilter
         val dis = hypot(
             mCornerX - mBezierControl1.x.toDouble(),
@@ -322,8 +366,13 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
         mMatrix.setValues(mMatrixArray)
         mMatrix.preTranslate(-mBezierControl1.x, -mBezierControl1.y)
         mMatrix.postTranslate(mBezierControl1.x, mBezierControl1.y)
+        mBackBitmapMatrix.set(mMatrix)
+        mBackBitmapMatrix.preScale(
+            viewWidth.toFloat() / bitmap.width,
+            viewHeight.toFloat() / bitmap.height
+        )
         canvas.drawColor(ReadBookConfig.bgMeanColor)
-        canvas.drawBitmap(bitmap, mMatrix, mPaint)
+        canvas.drawBitmap(bitmap, mBackBitmapMatrix, mPaint)
         mPaint.colorFilter = null
         canvas.rotate(mDegrees, mBezierStart1.x, mBezierStart1.y)
         mFolderShadowDrawable.setBounds(
@@ -332,6 +381,26 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
         )
         mFolderShadowDrawable.draw(canvas)
         canvas.restore()
+    }
+
+    /** Blend the mirrored page into its paper color so reverse-side text stays subtle. */
+    private fun updateBackPageColorFilter() {
+        val backgroundColor = ReadBookConfig.bgMeanColor
+        if (mBackFilterBackgroundColor == backgroundColor) return
+
+        val pageDetail = 0.10f
+        val paperTone = 1f - pageDetail
+        mColorMatrixFilter = ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    pageDetail, 0f, 0f, 0f, Color.red(backgroundColor) * paperTone,
+                    0f, pageDetail, 0f, 0f, Color.green(backgroundColor) * paperTone,
+                    0f, 0f, pageDetail, 0f, Color.blue(backgroundColor) * paperTone,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+        mBackFilterBackgroundColor = backgroundColor
     }
 
     /**
@@ -344,8 +413,8 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
             Math.PI / 4 - atan2(mTouchY - mBezierControl1.y, mTouchX - mBezierControl1.x)
         }
         // 翻起页阴影顶点与touch点的距离
-        val d1 = 25.toFloat() * 1.414 * cos(degree)
-        val d2 = 25.toFloat() * 1.414 * sin(degree)
+        val d1 = mPageEdgeShadowWidth * 1.414 * cos(degree)
+        val d2 = mPageEdgeShadowWidth * 1.414 * sin(degree)
         val x = (mTouchX + d1).toFloat()
         val y: Float = if (mIsRtOrLb) {
             (mTouchY + d2).toFloat()
@@ -371,10 +440,10 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
         var mCurrentPageShadow: GradientDrawable
         if (mIsRtOrLb) {
             leftX = mBezierControl1.x.toInt()
-            rightX = (mBezierControl1.x + 25).toInt()
+            rightX = (mBezierControl1.x + mPageEdgeShadowWidth).toInt()
             mCurrentPageShadow = mFrontShadowDrawableVLR
         } else {
-            leftX = (mBezierControl1.x - 25).toInt()
+            leftX = (mBezierControl1.x - mPageEdgeShadowWidth).toInt()
             rightX = (mBezierControl1.x + 1).toInt()
             mCurrentPageShadow = mFrontShadowDrawableVRL
         }
@@ -405,10 +474,10 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
 
         if (mIsRtOrLb) {
             leftX = mBezierControl2.y.toInt()
-            rightX = (mBezierControl2.y + 25).toInt()
+            rightX = (mBezierControl2.y + mPageEdgeShadowWidth).toInt()
             mCurrentPageShadow = mFrontShadowDrawableHTB
         } else {
-            leftX = (mBezierControl2.y - 25).toInt()
+            leftX = (mBezierControl2.y - mPageEdgeShadowWidth).toInt()
             rightX = (mBezierControl2.y + 1).toInt()
             mCurrentPageShadow = mFrontShadowDrawableHBT
         }
@@ -422,7 +491,7 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
         val hmg = hypot(mBezierControl2.x.toDouble(), temp)
         if (hmg > mMaxLength)
             mCurrentPageShadow.setBounds(
-                (mBezierControl2.x - 25 - hmg).toInt(), leftX,
+                (mBezierControl2.x - mPageEdgeShadowWidth - hmg).toInt(), leftX,
                 (mBezierControl2.x + mMaxLength - hmg).toInt(), rightX
             )
         else
@@ -512,7 +581,8 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
      */
     private fun calcCornerXY(x: Float, y: Float) {
         mCornerX = if (x <= viewWidth / 2) 0 else viewWidth
-        mCornerY = if (y <= viewHeight / 2) 0 else viewHeight
+        //右上角保留上角翻页；侧边中段统一归到右下角，避免翻页角来回切换。
+        mCornerY = if (y < viewHeight / 3) 0 else viewHeight
         mIsRtOrLb = (mCornerX == 0 && mCornerY == viewHeight)
                 || (mCornerY == 0 && mCornerX == viewWidth)
     }

@@ -8,6 +8,7 @@ import io.legado.app.utils.screenshot
 
 abstract class HorizontalPageDelegate(readView: ReadView) : PageDelegate(readView) {
 
+    protected open val allowDirectionSwitchWhileDragging = true
     protected var curRecorder = CanvasRecorderFactory.create()
     protected var prevRecorder = CanvasRecorderFactory.create()
     protected var nextRecorder = CanvasRecorderFactory.create()
@@ -54,7 +55,10 @@ abstract class HorizontalPageDelegate(readView: ReadView) : PageDelegate(readVie
             }
 
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
-                onAnimStart(readView.defaultAnimationSpeed)
+                // 取消和抬起都可能结束同一手势，只收尾一次已移动的翻页手势。
+                if (isMoved && !isStarted) {
+                    onAnimStart(readView.defaultAnimationSpeed)
+                }
             }
         }
     }
@@ -103,23 +107,25 @@ abstract class HorizontalPageDelegate(readView: ReadView) : PageDelegate(readVie
             }
         }
         if (isMoved) {
-            // Allow switching direction while keeping finger down: if user reverses
-            // across the start point we switch mDirection so the UI follows the finger.
-            val delta = focusX - startX
-            if (mDirection == PageDirection.NEXT && delta > 0) {
-                if (!hasPrev()) {
-                    noNext = true
-                    return
+            if (allowDirectionSwitchWhileDragging) {
+                // Allow switching direction while keeping finger down: if user reverses
+                // across the start point we switch mDirection so the UI follows the finger.
+                val delta = focusX - startX
+                if (mDirection == PageDirection.NEXT && delta > 0) {
+                    if (!hasPrev()) {
+                        noNext = true
+                        return
+                    }
+                    setDirection(PageDirection.PREV)
+                    readView.setStartPoint(focusX, focusY, false)
+                } else if (mDirection == PageDirection.PREV && delta < 0) {
+                    if (!hasNext()) {
+                        noNext = true
+                        return
+                    }
+                    setDirection(PageDirection.NEXT)
+                    readView.setStartPoint(focusX, focusY, false)
                 }
-                setDirection(PageDirection.PREV)
-                readView.setStartPoint(focusX, focusY, false)
-            } else if (mDirection == PageDirection.PREV && delta < 0) {
-                if (!hasNext()) {
-                    noNext = true
-                    return
-                }
-                setDirection(PageDirection.NEXT)
-                readView.setStartPoint(focusX, focusY, false)
             }
             isCancel = if (mDirection == PageDirection.NEXT) focusX > lastX else focusX < lastX
             isRunning = true
